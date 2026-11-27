@@ -1,0 +1,37 @@
+
+
+
+
+
+tools:
+  - class_name: custom_tools.crop_video_tool.CropVideoTool
+    config:
+      type: native
+      
+      video_root: ""
+      fps: 1
+      min_frames: 1
+      max_frames: 128
+      min_pixels: 784      
+      max_pixels: 50176    
+    tool_schema:
+      type: function
+      function:
+        name: crop_video
+        description: Crop a video to a specified duration.
+        parameters:
+          type: object
+          properties:
+            video_path:
+              type: string
+              description: Path to the video file
+            start_time:
+              type: number
+              description: Start time in seconds
+            end_time:
+              type: number
+              description: End time in seconds, must be > start_time
+          required:
+            - video_path
+            - start_time
+            - end_time

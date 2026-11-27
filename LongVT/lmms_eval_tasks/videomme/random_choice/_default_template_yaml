@@ -1,0 +1,50 @@
+dataset_path: lmms-lab/Video-MME
+dataset_kwargs:
+  token: True
+  cache_dir: videomme
+  video: True
+  
+tag: video_reasoning
+test_split: test
+output_type: generate_until
+doc_to_visual: !function utils.videomme_doc_to_visual
+
+process_results: !function utils.videomme_process_results
+
+generation_kwargs:
+  max_new_tokens: 32 
+metric_list:
+  - metric: videomme_perception_score
+    aggregation: !function utils.videomme_aggregate_results
+    higher_is_better: true
+  - metric: acc_score
+    aggregation: mean
+    higher_is_better: true
+  - metric: format_score
+    aggregation: mean
+    higher_is_better: true
+lmms_eval_specific_kwargs:
+  default:
+    frame_num: 512
+    pre_prompt: ""
+    post_prompt: ""
+  gemini_api:
+    gemini_api_flag: "full subtitle"
+  llava_vid:
+    frame_num: 768
+    pre_prompt: ""
+    post_prompt: ""
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+metadata:
+  - version: 0.0

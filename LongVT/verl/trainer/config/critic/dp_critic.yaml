@@ -1,0 +1,97 @@
+
+
+
+
+
+
+
+defaults:
+
+  
+  - critic
+
+  
+  - _self_
+
+strategy: fsdp
+
+
+optim:
+
+  
+  lr: 1e-5
+
+  
+  min_lr_ratio: null
+
+  
+  warmup_style: constant
+
+
+model:
+
+  
+  use_shm: False
+
+  
+  enable_activation_offload: False
+
+  
+  use_remove_padding: False
+
+  
+  fsdp_config:
+
+    
+    param_offload: False
+
+    
+    optimizer_offload: False
+
+    
+    offload_policy: False
+
+    
+    reshard_after_forward: True
+
+    
+    wrap_policy:
+
+      
+      min_num_params: 0
+
+    
+    fsdp_size: -1
+
+    
+    
+    forward_prefetch: False
+
+    mixed_precision:
+      param_dtype: "bf16"
+      reduce_dtype: "fp32"
+      buffer_dtype: "fp32"
+
+  
+  lora_rank: 0
+
+  
+  lora_alpha: 16
+
+  
+  target_modules: all-linear
+
+
+forward_micro_batch_size: ${oc.select:.ppo_micro_batch_size,null}
+
+
+forward_micro_batch_size_per_gpu: ${oc.select:.ppo_micro_batch_size_per_gpu,null}
+
+
+ulysses_sequence_parallel_size: 1
+
+
+grad_clip: 1.0
+
+
+_target_: verl.trainer.config.FSDPCriticConfig

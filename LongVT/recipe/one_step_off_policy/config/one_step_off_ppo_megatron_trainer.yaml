@@ -1,0 +1,14 @@
+hydra:
+  searchpath:
+    - file://verl/trainer/config
+
+defaults:
+  - ppo_megatron_trainer
+  - _self_
+
+
+rollout:
+  
+  nnodes: 1
+  
+  n_gpus_per_node: 8

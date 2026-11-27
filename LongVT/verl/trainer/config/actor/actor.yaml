@@ -1,0 +1,111 @@
+
+
+
+
+
+
+
+
+strategy: ???
+
+
+ppo_mini_batch_size: 256
+
+
+ppo_micro_batch_size: null
+
+
+ppo_micro_batch_size_per_gpu: null
+
+
+
+use_dynamic_bsz: false
+
+
+
+
+ppo_max_token_len_per_gpu: 16384
+
+
+clip_ratio: 0.2
+
+
+clip_ratio_low: 0.2
+
+
+clip_ratio_high: 0.2
+
+
+policy_loss:
+
+  
+  loss_mode: "vanilla"
+
+  
+  clip_cov_ratio: 0.0002
+
+  
+  clip_cov_lb: 1.0
+
+  
+  clip_cov_ub: 5.0
+
+  
+  kl_cov_ratio: 0.0002
+
+  
+  ppo_kl_coef: 0.1
+
+
+clip_ratio_c: 3.0
+
+
+loss_agg_mode: token-mean
+
+
+entropy_coeff: 0
+
+
+use_kl_loss: false
+
+
+
+use_torch_compile: true
+
+
+kl_loss_coef: 0.001
+
+
+kl_loss_type: low_var_kl
+
+
+ppo_epochs: 1
+
+
+shuffle: false
+
+
+checkpoint:
+
+  
+  
+  save_contents: ['model', 'optimizer', 'extra']
+
+  
+  
+  load_contents: ${.save_contents}
+
+
+optim:
+
+  
+  lr: 1e-6
+
+  
+  lr_warmup_steps_ratio: 0.0
+
+  
+  total_training_steps: -1
+
+  
+  weight_decay: 0.01

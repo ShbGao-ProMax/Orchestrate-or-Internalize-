@@ -1,0 +1,44 @@
+
+defaults:
+
+  
+  - ref
+
+  
+  - _self_
+
+
+fsdp_config:
+
+  
+  param_offload: False
+
+  
+  
+  reshard_after_forward: True
+
+  
+  
+  forward_prefetch: False
+
+  
+  wrap_policy:
+
+    
+    min_num_params: 0
+
+  
+  mixed_precision:
+    param_dtype: "bf16"
+    reduce_dtype: "fp32"
+    buffer_dtype: "fp32"
+
+
+
+ulysses_sequence_parallel_size: ${oc.select:actor_rollout_ref.actor.ulysses_sequence_parallel_size,1}
+
+
+entropy_from_logits_with_chunking: False
+
+
+entropy_checkpointing: False

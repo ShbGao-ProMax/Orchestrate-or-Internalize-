@@ -1,0 +1,524 @@
+# Copyright 2025 Individual Contributor: Sudong Wang, Zuhao Yang, Kaichen Zhang
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import ast
+import os
+import random
+import re
+
+import requests
+
+from openai import OpenAI
+
+
+openai_api_key = "EMPTY"
+openai_api_base_list = [
+    os.environ.get("LLM_AS_A_JUDGE_BASE", ""),
+]
+
+client_list = []
+model_name_list = []
+_judge_initialized = False
+
+
+def _init_judge_clients():
+    global _judge_initialized
+    if _judge_initialized:
+        return
+    _judge_initialized = True
+    for api_base in openai_api_base_list:
+        if not api_base or api_base == "YOUR_API_BASE":
+            continue
+        try:
+            client = OpenAI(api_key=openai_api_key, base_url=api_base)
+            response = requests.get(f"{api_base}/models", timeout=5)
+            models = response.json()
+            client_list.append(client)
+            model_name_list.append(models["data"][0]["id"])
+        except Exception as e:
+            print(f"[vl_agent] LLM judge at {api_base} unavailable: {e}. Falling back to rule-based reward.")
+
+
+def _relax_match(pred: str, gt: str, relax_portion: float = 0.9) -> float:
+    pred_s = (pred or "").strip().lower().rstrip(".")
+    gt_s = (gt or "").strip().lower().rstrip(".")
+    if not pred_s or not gt_s:
+        return 0.0
+    if pred_s == gt_s:
+        return 1.0
+    if pred_s in gt_s and len(pred_s) >= relax_portion * len(gt_s):
+        return 1.0
+    if gt_s in pred_s and len(gt_s) >= relax_portion * len(pred_s):
+        return 1.0
+    return 0.0
+
+
+def get_chat_template():
+    chat_template = """
+Below are two answers to a question. Question is [Question], [Standard Answer] is the standard answer to the question, 
+and [Model_answer] is the answer extracted from a model's output to this question. 
+
+Judge how consistent the two answers are.
+
+Scoring rules  
+• 1    — Fully consistent: they convey the same meaning (e.g., “pink” vs. “it is pink”).  
+• 0.5 — Partially consistent: they overlap on some key points but not all.  
+• 0    — Inconsistent: they conflict or share no essential overlap.
+
+Output **only** one of the following numbers: 1, 0.5, or 0.
+"""
+    return chat_template
+
+
+def get_gpt4_score_ICE():
+    example_1 = """
+[Question]: Is the countertop tan or blue?
+[Standard Answer]: The countertop is tan.
+[Model_answer] : tan
+Judgement: 1
+"""  # noqa
+
+    example_2 = """
+[Question]: On which side of the picture is the barrier?
+[Standard Answer]: The barrier is on the left side of the picture.
+[Model_answer] : left
+Judgement: 1
+"""  # noqa
+
+    example_3 = """
+[Question]: What happens immediately after the fireworks illuminate the sky?
+[Standard Answer]: The crowd cheers loudly and waves flags.
+[Model_answer] : The crowd cheers.
+Judgement: 0.5
+"""  # noqa
+
+    example_4 = """
+[Question]: What items does the waitress hand to the customer?
+[Standard Answer]: She hands over a sandwich and a cup of coffee.
+[Model_answer] : She hands over a sandwich and a cup of tea.
+Judgement: 0.5
+"""  # noqa
+
+    example_5 = """
+[Question]: Where is the cat sitting when the dog first walks into the kitchen?
+[Standard Answer]: On top of the kitchen counter.
+[Model_answer] : In the kitchen, sitting on the floor near the counter.
+Judgement: 0.5
+"""  # noqa
+
+    example_6 = """
+[Question]: Is the man phone both blue and closed?
+[Standard Answer]: Yes, the man phone is both blue and closed.
+[Model_answer] : No.
+Judgement: 0
+"""  # noqa
+
+    example_7 = """
+[Question]: What color is the towel in the center of the picture?
+[Standard Answer]: The towel in the center of the picture is blue.
+[Model_answer] : The towel in the center of the picture is pink.
+Judgement: 0
+"""  # noqa
+
+    return [example_1, example_2, example_3, example_4, example_5, example_6, example_7]
+
+
+COMMON_VERIFY_PROMPT = """# CONTEXT #
+I am a teacher, and I have some high-level reasoning problems. 
+I am tasked with evaluating the correctness of a student's answer. 
+Below, I am provided with a problem and a reference answer. Additionally, a student's answer is provided. 
+My job is to assess whether the student's answer captures the same meaning as the reference answer, 
+even when expressed with different wording or format.
+
+# OBJECTIVE #
+I need you to judge whether the student's answer is correct given the ground truth answer.
+
+Your tasks include:
+1. Identify Semantic Equivalence: Carefully examine the expression in both answers. 
+Confirm whether the semantic meaning of student's final answer is equivalent to the reference answer, 
+even when expressed with different wording or format.
+
+# TONE #
+Professional, scientific.
+
+# RESPONSE: MARKDOWN REPORT #
+## Equivalence Judgement
+[Whether the student's answer share the same meaning with the reference answer. (TRUE or FALSE)]
+
+# ATTENTION #
+ - The reference answer is ALWAYS correct. 
+ You should carefully judge whether the student gives the same answer as reference answer.
+ - The Equivalence Judgement is only TRUE or FALSE. 
+ The answer is FALSE even if the student's final answer almost correct with a minor mistakes.
+ - Don't give extra explanation.
+
+**Question**:
+{query}
+
+**Reference Answer**
+{gold_ans}
+
+## Student Final Answer
+{pred_ans}"""
+
+
+MATH_VERIFY_PROMPT = """# CONTEXT #
+I am a teacher, and I have some high-level math problems. 
+I am tasked with evaluating the correctness of a student's answer. 
+Below, I am provided with a problem and a reference answer. Additionally, a student's answer is provided. 
+My job is to assess whether the student's answer captures the same meaning as the reference answer, 
+even when expressed with different wording or format.
+
+# OBJECTIVE #
+I need you to judge whether the student's answer is correct given the ground truth answer.
+
+Your tasks include:
+1. Identify Mathematical or Notational Equivalence: Pay special attention to any LaTeX expressions in both answers. 
+Confirm that the mathematical relationships, variables, and operations conveyed are equivalent.
+
+# TONE #
+Professional, scientific.
+
+# RESPONSE: MARKDOWN REPORT #
+## Equivalence Judgement
+[Whether the student's answer share the same meaning with the reference answer. (TRUE or FALSE)]
+
+# ATTENTION #
+ - The reference answer is ALWAYS correct. You should carefully judge whether 
+ the student gives the same answer as reference answer.
+ - The Equivalence Judgement is only TRUE or FALSE. The answer is 
+ FALSE even if the student's final answer almost correct with a minor mistakes.
+ - Don't give extra explanation.
+
+**Question**:
+{query}
+
+**Reference Answer**
+{gold_ans}
+
+## Student Final Answer
+{pred_ans}"""
+
+
+def get_prompt(predict_str, ground_truth, question):
+    examples = get_gpt4_score_ICE()
+    chat_template = get_chat_template()
+    demo_prompt = chat_template
+    for example in examples:
+        demo_prompt += example + "\n\n"
+    test_prompt = f"""
+[Question]: {question}
+[Standard Answer]: {ground_truth}
+[Model_answer] : {predict_str}
+Judgement:"""
+    full_prompt = f"{demo_prompt}{test_prompt}"
+
+    return full_prompt
+
+
+def extract_answer(text):
+    pattern = r"<answer>(.*?)</answer>"
+    match = re.search(pattern, text, re.DOTALL)
+    if match:
+        return match.group(1).strip()
+    return None
+
+
+def compute_score(predict_str: str, ground_truth: str, extra_info=None, **kwargs) -> float:
+    is_format_error = False
+
+    count_think_1 = predict_str.count("<think>")
+    count_think_2 = predict_str.count("</think>")
+    count_tool_call_1 = predict_str.count("<tool_call>")
+    count_tool_call_2 = predict_str.count("</tool_call>")
+    count_answer_1 = predict_str.count("<answer>")
+    count_answer_2 = predict_str.count("</answer>")
+
+    if count_think_1 != count_think_2 or count_think_1 == 0:
+        is_format_error = True
+    if count_tool_call_1 != count_tool_call_2:
+        is_format_error = True
+    if count_answer_1 != count_answer_2 or count_answer_1 != 1:
+        is_format_error = True
+
+    if not is_format_error:
+        if count_tool_call_1 == 0:
+            pattern = r"^\s*<think>.*?</think>\s*<answer>.*?</answer>\s*$"
+            if not re.match(pattern, predict_str, re.DOTALL):
+                is_format_error = True
+        else:
+            stripped_str = predict_str.strip()
+
+            if not (stripped_str.startswith("<think>") and stripped_str.endswith("</answer>")):
+                is_format_error = True
+            else:
+                tag_pattern = r"<(think|tool_call|answer)>"
+                tags = re.findall(tag_pattern, stripped_str)
+
+                expected_pattern = ["think"]
+                for _ in range(count_tool_call_1):
+                    expected_pattern.extend(["tool_call", "think"])
+                expected_pattern.append("answer")
+
+                if tags != expected_pattern:
+                    is_format_error = True
+
+    if count_answer_1 == 0 or count_answer_2 == 0:
+        answer_text = ""
+    else:
+        answer_text = predict_str.split("<answer>")[-1].split("</answer>")[0].strip()
+
+    if answer_text == "":
+        acc_reward = 0.0
+    else:
+        _init_judge_clients()
+        if not client_list:
+            acc_reward = _relax_match(answer_text, ground_truth)
+        else:
+            try:
+                question_text = extra_info["question"]
+                full_prompt = get_prompt(answer_text, ground_truth, question_text)
+
+                client_idx = random.randint(0, len(client_list) - 1)
+                client = client_list[client_idx]
+                model_name = model_name_list[client_idx]
+
+                chat_response = client.chat.completions.create(
+                    model=model_name,
+                    messages=[
+                        {"role": "system", "content": "You are a helpful assistant."},
+                        {"role": "user", "content": full_prompt},
+                    ],
+                    seed=random.randint(0, 1000000),
+                    temperature=0.3,
+                )
+                response = chat_response.choices[0].message.content.strip()
+                if "Judgement:" in response:
+                    response = response.split("Judgement:")[-1].strip()
+                    if "1" in response:
+                        acc_reward = 1.0
+                    elif "0.5" in response:
+                        acc_reward = 0.5
+                    elif "0" in response:
+                        acc_reward = 0.0
+                    else:
+                        print(f" [WARNING] resp format error {response=}")
+                        acc_reward = 0.0
+                else:
+                    if response == "1":
+                        acc_reward = 1.0
+                    elif response == "0.5":
+                        acc_reward = 0.5
+                    elif response == "0":
+                        acc_reward = 0.0
+                    else:
+                        print(f" [WARNING] resp format error {response=}")
+                        acc_reward = 0.0
+            except Exception as e:
+                print(f"[vl_agent] judge call failed: {e}. Falling back to rule-based match.")
+                acc_reward = _relax_match(answer_text, ground_truth)
+
+    if len(answer_text) >= 1000:
+        acc_reward = 0.0
+        is_format_error = True
+
+    format_reward = 0.0 if is_format_error else 1.0
+
+    tool_use_reward = kwargs.get("tool_use_reward", False)
+    use_time_reward = kwargs.get("use_time_reward", False)
+    use_iou_reward = kwargs.get("use_iou_reward", False)
+    use_new_reward = kwargs.get("use_new_reward", False)
+
+    tool_reward = 0.0
+    if tool_use_reward:
+        count_vision_response_1 = predict_str.count("<tool_response>")
+        tool_reward = 1.0 if count_vision_response_1 > 0 and acc_reward >= 0.5 else 0.0
+        return (1.0 * acc_reward + 1.0 * format_reward + 1.0 * tool_reward, acc_reward, format_reward, tool_reward)
+    if use_time_reward:
+        count_vision_response_1 = predict_str.count("<tool_response>")
+        if count_vision_response_1 > 0:
+            ground_truth_time = extra_info["video_segment"]
+
+            time_reward = 0.0
+            try:
+                tool_call_pattern = r"<tool_call>(.*?)</tool_call>"
+                tool_calls = re.findall(tool_call_pattern, predict_str, re.DOTALL)
+
+                last_crop_video = None
+                for tool_call in reversed(tool_calls):
+                    try:
+                        tool_data = ast.literal_eval(tool_call.strip())
+                        if isinstance(tool_data, dict) and tool_data.get("name") == "crop_video":
+                            arguments = tool_data.get("arguments", {})
+                            if "start_time" in arguments and "end_time" in arguments:
+                                last_crop_video = (float(arguments["start_time"]), float(arguments["end_time"]))
+                                break
+                    except (ValueError, SyntaxError, KeyError):
+                        continue
+
+                if last_crop_video:
+                    pred_start, pred_end = last_crop_video
+
+                    if isinstance(ground_truth_time, list) and len(ground_truth_time) == 2:
+                        gt_start, gt_end = float(ground_truth_time[0]), float(ground_truth_time[1])
+
+                        intersection_start = max(pred_start, gt_start)
+                        intersection_end = min(pred_end, gt_end)
+                        intersection = max(0, intersection_end - intersection_start)
+
+                        gt_length = gt_end - gt_start
+                        if gt_length > 0:
+                            time_reward = intersection / gt_length
+                        else:
+                            time_reward = 1.0 if intersection > 0 else 0.0
+            except Exception:
+                time_reward = 0.0
+        else:
+            time_reward = 0.0
+
+        return (1.0 * acc_reward + 1.0 * format_reward + 1.0 * time_reward, acc_reward, format_reward, time_reward)
+
+    if use_iou_reward:
+        count_vision_response_1 = predict_str.count("<tool_response>")
+        if count_vision_response_1 > 0:
+            ground_truth_time = extra_info["video_segment"]
+
+            time_reward = 0.0
+            try:
+                tool_call_pattern = r"<tool_call>(.*?)</tool_call>"
+                tool_calls = re.findall(tool_call_pattern, predict_str, re.DOTALL)
+
+                last_crop_video = None
+                for tool_call in reversed(tool_calls):
+                    try:
+                        tool_data = ast.literal_eval(tool_call.strip())
+                        if isinstance(tool_data, dict) and tool_data.get("name") == "crop_video":
+                            arguments = tool_data.get("arguments", {})
+                            if "start_time" in arguments and "end_time" in arguments:
+                                last_crop_video = (float(arguments["start_time"]), float(arguments["end_time"]))
+                                break
+                    except (ValueError, SyntaxError, KeyError):
+                        continue
+
+                if last_crop_video:
+                    pred_start, pred_end = last_crop_video
+
+                    if isinstance(ground_truth_time, list) and len(ground_truth_time) == 2:
+                        gt_start, gt_end = float(ground_truth_time[0]), float(ground_truth_time[1])
+
+                        intersection_start = max(pred_start, gt_start)
+                        intersection_end = min(pred_end, gt_end)
+                        intersection = max(0, intersection_end - intersection_start)
+
+                        union_start = min(pred_start, gt_start)
+                        union_end = max(pred_end, gt_end)
+                        union = union_end - union_start
+
+                        if union > 0:
+                            time_reward = intersection / union
+                        else:
+                            time_reward = 1.0 if intersection > 0 else 0.0
+            except Exception:
+                time_reward = 0.0
+        else:
+            time_reward = 0.0
+
+        return (1.0 * acc_reward + 1.0 * format_reward + 1.0 * time_reward, acc_reward, format_reward, time_reward)
+
+    if use_new_reward:
+        return (1.0 * acc_reward + 1.0 * format_reward, acc_reward, format_reward)
+    else:
+        return (0.8 * acc_reward + 0.2 * format_reward, acc_reward, format_reward)
+
+def compute_score_time_r1(predict_str: str, ground_truth: str, extra_info=None, use_recall=False) -> float:
+    is_format_error = False
+    count_think_1 = predict_str.count("<think>")
+    count_think_2 = predict_str.count("</think>")
+    if count_think_1 != count_think_2 or count_think_1 == 0:
+        is_format_error = True
+
+    count_tool_call_1 = predict_str.count("<tool_call>")
+    count_tool_call_2 = predict_str.count("</tool_call>")
+    if count_tool_call_1 != count_tool_call_2:
+        is_format_error = True
+
+    predict_no_think = predict_str.split("</think>")[-1].strip()
+    count_answer_1 = predict_no_think.count("<answer>")
+    count_answer_2 = predict_no_think.count("</answer>")
+    if count_answer_1 != count_answer_2 or count_answer_1 == 0:
+        is_format_error = True
+
+    if not is_format_error:
+        if count_tool_call_1 == 0:
+            pattern = r"^\s*<think>.*?</think>\s*<answer>.*?</answer>\s*$"
+            if not re.match(pattern, predict_str, re.DOTALL):
+                is_format_error = True
+        else:
+
+            stripped_str = predict_str.strip()
+
+            if not (stripped_str.startswith("<think>") and stripped_str.endswith("</answer>")):
+                is_format_error = True
+
+    if count_answer_1 == 0 or count_answer_2 == 0:
+        answer_content = ""
+    else:
+        answer_content = predict_str.split("<answer>")[-1].split("</answer>")[0].strip()
+
+    if answer_content == "":
+        acc_reward = 0.0
+    else:
+        try:
+            predicted_interval = ast.literal_eval(answer_content)
+            if not isinstance(predicted_interval, list) or len(predicted_interval) != 2:
+                acc_reward = 0.0
+            else:
+                pred_start, pred_end = float(predicted_interval[0]), float(predicted_interval[1])
+
+                ground_truth_interval = ast.literal_eval(ground_truth)
+                if not isinstance(ground_truth_interval, list) or len(ground_truth_interval) != 2:
+                    acc_reward = 0.0
+                else:
+                    gt_start, gt_end = float(ground_truth_interval[0]), float(ground_truth_interval[1])
+
+                    if use_recall:
+                        intersection_start = max(pred_start, gt_start)
+                        intersection_end = min(pred_end, gt_end)
+                        intersection = max(0, intersection_end - intersection_start)
+
+                        gt_length = gt_end - gt_start
+                        if gt_length > 0:
+                            acc_reward = intersection / gt_length
+                        else:
+                            acc_reward = 1.0 if intersection > 0 else 0.0
+                    else:
+                        intersection_start = max(pred_start, gt_start)
+                        intersection_end = min(pred_end, gt_end)
+                        intersection = max(0, intersection_end - intersection_start)
+
+                        union_start = min(pred_start, gt_start)
+                        union_end = max(pred_end, gt_end)
+                        union = union_end - union_start
+
+                        if union > 0:
+                            acc_reward = intersection / union
+                        else:
+                            acc_reward = 1.0 if intersection > 0 else 0.0
+
+        except (SyntaxError, ValueError, TypeError):
+            acc_reward = 0.0
+
+    format_reward = 0.0 if is_format_error else 1.0
+
+    return 1.0 * acc_reward + 1.0 * format_reward, acc_reward, format_reward

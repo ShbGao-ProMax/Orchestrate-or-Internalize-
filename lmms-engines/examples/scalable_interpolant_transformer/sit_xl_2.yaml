@@ -1,0 +1,76 @@
+
+
+
+
+
+trainer_type: sit_trainer
+
+
+dataset_config:
+  dataset_type: "sit"
+  dataset_format: "hf_dataset"
+  dataset_path: ILSVRC/imagenet-1k
+
+  
+  processor_config:
+    processor_type: "sit"
+    extra_kwargs:
+      image_size: 256  
+
+
+model_config:
+  load_from_config:
+    model_type: "sit"
+    config:
+      input_size: 32
+      patch_size: 8
+      hidden_size: 384
+      depth: 12
+      num_heads: 6
+      cfg_scale: 4.0
+  attn_implementation: "flash_attention_2"
+
+
+trainer_args:
+  output_dir: "./output/sit_xl_2_training"
+
+  
+  per_device_train_batch_size: 8   
+  gradient_accumulation_steps: 1   
+  learning_rate: 1.0e-4            
+  weight_decay: 0.0                
+
+  
+  num_train_epochs: 100            
+
+  
+  lr_scheduler_type: "cosine"      
+  warmup_steps: 1000               
+
+  
+  save_steps: 1000                 
+  save_total_limit: 5              
+  logging_steps: 100               
+  logging_first_step: true
+
+  
+  
+  
+
+  
+  bf16: true                       
+  dataloader_num_workers: 4        
+  dataloader_pin_memory: true
+
+  
+  max_grad_norm: 1.0
+
+  
+  seed: 42
+
+  
+  fsdp2: true
+  fsdp_config:
+    transformer_layer_cls_to_wrap: ["SiTBlock"]
+
+  report_to: ["wandb"]

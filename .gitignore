@@ -1,0 +1,8 @@
+**/__pycache__/
+*.py[cod]
+*.log
+.ossutil_checkpoint/
+ossutil_output/
+.claude/settings.local.json
+*.egg-info/
+lmms-engines/outputs/
